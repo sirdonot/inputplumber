@@ -332,6 +332,10 @@ pub struct ImuConfig {
 pub struct LedConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed_color: Option<FixedRgbColor>,
+    /// Flash the LED once a minute while the battery is low. Only supported
+    /// on the DualShock 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_battery_flash: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]

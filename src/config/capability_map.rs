@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    path::{get_capability_maps_paths, get_multidir_sorted_files},
+    path::{get_capability_maps_paths, get_multidir_sorted_files, get_override_paths},
     LoadError,
 };
 
@@ -18,9 +18,16 @@ use super::{
 pub fn load_capability_mappings() -> HashMap<String, CapabilityMapConfig> {
     let mut mappings = HashMap::new();
     let paths = get_capability_maps_paths();
-    let files = get_multidir_sorted_files(paths.as_slice(), |entry| {
-        entry.path().extension().unwrap() == "yaml"
-    });
+    let is_yaml = |entry: &std::fs::DirEntry| {
+        entry.path().extension().unwrap_or_default() == "yaml"
+    };
+    let mut files = get_multidir_sorted_files(paths.as_slice(), is_yaml);
+    // Loaded last, so a user's map replaces one with the same id
+    let overrides: Vec<_> = get_override_paths()
+        .into_iter()
+        .map(|dir| dir.join("capability_maps"))
+        .collect();
+    files.extend(get_multidir_sorted_files(&overrides, is_yaml));
 
     // Look at each file in the directory and try to load them
     for file in files {

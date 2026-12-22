@@ -1,6 +1,7 @@
 //pub mod device;
 pub mod capability;
 pub mod composite_device;
+pub mod emulated;
 pub mod event;
 pub mod info;
 pub mod manager;

@@ -298,6 +298,10 @@
       "properties": {
         "fixed_color": {
           "$ref": "#/definitions/Color"
+        },
+        "low_battery_flash": {
+          "description": "Flash the LED once a minute while the battery is low. Only supported on the DualShock 4.",
+          "type": "boolean"
         }
       }
     },

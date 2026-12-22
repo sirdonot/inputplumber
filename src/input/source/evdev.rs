@@ -1,9 +1,14 @@
 pub mod blocked;
+pub mod ds4_lightbar;
 pub mod gamepad;
 pub mod keyboard;
 pub mod touchscreen;
 
-use std::{collections::HashMap, error::Error, time::Duration};
+use std::{
+    collections::HashMap,
+    error::Error,
+    time::{Duration, Instant},
+};
 
 use evdev::{Device, EventType};
 use keyboard::KeyboardEventDevice;
@@ -22,7 +27,7 @@ use crate::{
     udev::device::UdevDevice,
 };
 
-use self::{blocked::BlockedEventDevice, gamepad::GamepadEventDevice};
+use self::{blocked::BlockedEventDevice, ds4_lightbar::Ds4Lightbar, gamepad::GamepadEventDevice};
 
 use super::{OutputError, SourceDeviceCompatible, SourceDriver, SourceDriverOptions};
 
@@ -32,6 +37,7 @@ enum DriverType {
     Gamepad,
     Touchscreen,
     Keyboard,
+    Touchpad,
 }
 
 /// [EventDevice] represents an input device using the input event subsystem.
@@ -144,7 +150,18 @@ impl EventDevice {
                 Ok(Self::Blocked(source_device))
             }
             DriverType::Gamepad => {
-                let device = GamepadEventDevice::new(device_info.clone(), capability_map)?;
+                let mut device = GamepadEventDevice::new(device_info.clone(), capability_map)?;
+                let led_config = conf
+                    .as_ref()
+                    .and_then(|c| c.config.clone())
+                    .and_then(|c| c.led);
+                if let Some(led_config) = led_config {
+                    device.set_lightbar(Ds4Lightbar::new(
+                        device_info.syspath(),
+                        led_config,
+                        Instant::now(),
+                    ));
+                }
                 let source_device =
                     SourceDriver::new(composite_device, device, device_info.into(), conf);
                 Ok(Self::Gamepad(source_device))
@@ -156,6 +173,14 @@ impl EventDevice {
                     .and_then(|c| c.touchscreen);
                 let device =
                     TouchscreenEventDevice::new(device_info.clone(), touch_config, capability_map)?;
+                let source_device =
+                    SourceDriver::new(composite_device, device, device_info.into(), conf);
+                Ok(Self::Touchscreen(source_device))
+            }
+            DriverType::Touchpad => {
+                let device =
+                    TouchscreenEventDevice::new(device_info.clone(), None, capability_map)?
+                        .into_gamepad_touchpad();
                 let source_device =
                     SourceDriver::new(composite_device, device, device_info.into(), conf);
                 Ok(Self::Touchscreen(source_device))
@@ -176,6 +201,12 @@ impl EventDevice {
         log::debug!("Finding driver for interface: {:?}", device);
         if is_blocked {
             return DriverType::Blocked;
+        }
+
+        // Gamepad touchpads must not use the gamepad driver, which would treat
+        // the finger position as left stick movement.
+        if device.name().ends_with("Wireless Controller Touchpad") {
+            return DriverType::Touchpad;
         }
 
         let properties = device.get_properties();

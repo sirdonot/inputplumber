@@ -46,6 +46,32 @@ pub fn get_devices_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// Environment variable with the folders of users' own configs, separated by
+/// colons. The daemon runs as root, so it only reads such folders when told to.
+const OVERRIDE_ENV: &str = "INPUTPLUMBER_OVERRIDE_DIRS";
+
+/// Returns the folders with users' own configs, if any are set
+pub fn get_override_paths() -> Vec<PathBuf> {
+    let dirs = std::env::var_os(OVERRIDE_ENV).unwrap_or_default();
+    std::env::split_paths(&dirs)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect()
+}
+
+/// Returns the given files with the override files first, so that they are
+/// matched first. Of files with the same name, only the first one is kept.
+pub fn with_overrides(files: Vec<PathBuf>, overrides: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut names = std::collections::HashSet::new();
+    let mut result: Vec<PathBuf> = overrides
+        .into_iter()
+        .filter(|file| names.insert(file.file_name().map(|name| name.to_owned())))
+        .collect();
+    result.extend(files.into_iter().filter(|file| {
+        !names.contains(&file.file_name().map(|name| name.to_owned()))
+    }));
+    result
+}
+
 /// Returns a list of directories in load order to find capability map configs.
 /// E.g. ["/etc/inputplumber/capability_maps.d", "/usr/share/inputplumber/capability_maps"]
 pub fn get_capability_maps_paths() -> Vec<PathBuf> {
@@ -124,4 +150,31 @@ where
     log::trace!("Got sorted entries: {file_entries:?}");
 
     file_entries.into_iter().map(|entry| entry.path()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(items: &[&str]) -> Vec<PathBuf> {
+        items.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn override_files_come_first_and_replace_files_with_their_name() {
+        let files = paths(&["/usr/10-a.yaml", "/usr/60-ds4.yaml"]);
+        let overrides = paths(&[
+            "/home/a/60-ds4.yaml",
+            "/home/b/60-ds4.yaml",
+            "/home/b/99-mine.yaml",
+        ]);
+        assert_eq!(
+            with_overrides(files, overrides),
+            paths(&[
+                "/home/a/60-ds4.yaml",
+                "/home/b/99-mine.yaml",
+                "/usr/10-a.yaml"
+            ])
+        );
+    }
 }

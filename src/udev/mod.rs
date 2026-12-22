@@ -5,6 +5,7 @@
 pub mod device_test;
 
 pub mod device;
+pub mod prehide;
 
 use std::{
     collections::{HashMap, HashSet},

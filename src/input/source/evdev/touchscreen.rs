@@ -11,7 +11,7 @@ use nix::fcntl::{FcntlArg, OFlag};
 
 use crate::config::capability_map::CapabilityMapConfigV2;
 use crate::config::TouchscreenConfig;
-use crate::input::capability::Touch;
+use crate::input::capability::{Touch, TouchButton, Touchpad};
 use crate::input::event::evdev::translator::EventTranslator;
 use crate::input::event::value::InputValue;
 use crate::{
@@ -91,11 +91,6 @@ impl TouchState {
             y: Some(self.y),
         }
     }
-
-    /// Convert the touch into an InputPlumber event with the given touch index
-    fn to_native_event(&self, idx: u8) -> NativeEvent {
-        NativeEvent::new(Capability::Touchscreen(Touch::Motion), self.to_value(idx))
-    }
 }
 
 /// Source device implementation for evdev touchscreens
@@ -108,6 +103,8 @@ pub struct TouchscreenEventDevice {
     touch_state: [TouchState; 10], // NOTE: Max of 10 touch inputs
     dirty_states: HashSet<usize>,
     last_touch_idx: usize,
+    /// Emit events as a gamepad touchpad instead of as a touchscreen
+    gamepad_touchpad: bool,
 }
 
 impl TouchscreenEventDevice {
@@ -193,7 +190,14 @@ impl TouchscreenEventDevice {
             touch_state: Default::default(),
             dirty_states: HashSet::with_capacity(10),
             last_touch_idx: 0,
+            gamepad_touchpad: false,
         })
+    }
+
+    /// Report this device as the touchpad of a gamepad
+    pub fn into_gamepad_touchpad(mut self) -> Self {
+        self.gamepad_touchpad = true;
+        self
     }
 
     /// Translate the given evdev event into a native event
@@ -217,11 +221,22 @@ impl TouchscreenEventDevice {
 
                     // Rotate values based on config
                     let rotated_touch = touch.rotate(self.orientation);
-                    let event = rotated_touch.to_native_event(idx as u8);
+                    let capability = if self.gamepad_touchpad {
+                        Capability::Touchpad(Touchpad::CenterPad(Touch::Motion))
+                    } else {
+                        Capability::Touchscreen(Touch::Motion)
+                    };
+                    let event = NativeEvent::new(capability, rotated_touch.to_value(idx as u8));
                     events.push(event);
                 }
 
                 return events;
+            }
+            // Physical click of a gamepad touchpad
+            EventSummary::Key(_, KeyCode::BTN_LEFT, value) if self.gamepad_touchpad => {
+                let capability =
+                    Capability::Touchpad(Touchpad::CenterPad(Touch::Button(TouchButton::Press)));
+                return vec![NativeEvent::new(capability, InputValue::Bool(value != 0))];
             }
             // The BTN_TOUCH event occurs whenever touches have started or stopped.
             // This can be used to reset the last touch index when no touches are
@@ -377,6 +392,12 @@ impl SourceInputDevice for TouchscreenEventDevice {
 
     /// Returns the possible input events this device is capable of emitting
     fn get_capabilities(&self) -> Result<Vec<Capability>, InputError> {
+        if self.gamepad_touchpad {
+            return Ok(vec![
+                Capability::Touchpad(Touchpad::CenterPad(Touch::Motion)),
+                Capability::Touchpad(Touchpad::CenterPad(Touch::Button(TouchButton::Press))),
+            ]);
+        }
         Ok(vec![Capability::Touchscreen(Touch::Motion)])
     }
 }

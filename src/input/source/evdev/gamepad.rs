@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 use std::os::fd::AsFd;
+use std::time::Instant;
 use std::{collections::HashMap, error::Error};
 
 use evdev::{
@@ -10,6 +11,7 @@ use nix::fcntl::{FcntlArg, OFlag};
 use packed_struct::types::SizedInteger;
 use packed_struct::PrimitiveEnum;
 
+use super::ds4_lightbar::Ds4Lightbar;
 use crate::config::capability_map::CapabilityMapConfigV2;
 use crate::drivers::steam_deck::hid_report::{
     CommandType, PackedTriggerHapticPulse, PackedTriggerRepeatedHapticPulse,
@@ -41,6 +43,7 @@ pub struct GamepadEventDevice {
     ff_effects_deck: Option<i16>,
     ff_effects_rumble: Option<i16>,
     hat_state: HashMap<AbsoluteAxisCode, i32>,
+    lightbar: Option<Ds4Lightbar>,
 }
 
 impl GamepadEventDevice {
@@ -80,7 +83,13 @@ impl GamepadEventDevice {
             ff_effects_deck: None,
             ff_effects_rumble: None,
             hat_state: HashMap::new(),
+            lightbar: None,
         })
+    }
+
+    /// Manage the lightbar of this gamepad while it is being polled
+    pub fn set_lightbar(&mut self, lightbar: Ds4Lightbar) {
+        self.lightbar = Some(lightbar);
     }
 
     /// Translate the given evdev event into a native event
@@ -493,6 +502,10 @@ impl SourceInputDevice for GamepadEventDevice {
     /// Poll the given input device for input events
     fn poll(&mut self) -> Result<Vec<NativeEvent>, InputError> {
         let mut native_events = vec![];
+
+        if let Some(lightbar) = self.lightbar.as_mut() {
+            lightbar.tick(Instant::now());
+        }
 
         // Poll the translator for any scheduled events
         if let Some(translator) = self.translator.as_mut() {

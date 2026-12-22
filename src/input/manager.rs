@@ -22,7 +22,7 @@ use super::target::{client::TargetDeviceClient, TargetDeviceClass};
 use crate::bluetooth::device1::Device1Proxy;
 use crate::config::{
     capability_map::load_capability_mappings,
-    path::{get_devices_paths, get_multidir_sorted_files},
+    path::{get_devices_paths, get_multidir_sorted_files, get_override_paths, with_overrides},
     CompositeDeviceConfig, SourceDevice,
 };
 use crate::dbus::interface::{
@@ -35,13 +35,14 @@ use crate::dbus::interface::{
 };
 use crate::dmi::{data::DMIData, get_cpu_info};
 use crate::input::{
-    source::{evdev, hidraw, iio, led, tty},
+    emulated::{is_gamepad_target, with_emulated_gamepad},
+    source::{evdev, evdev::ds4_lightbar, hidraw, iio, led, tty},
     target::{TargetDevice, TargetDeviceTypeId},
 };
 use crate::udev::{
     self,
     device::{AttributeGetter, UdevDevice},
-    hide_device, HideFlag,
+    hide_device, prehide, HideFlag,
 };
 use crate::{
     constants::{BUS_PREFIX, BUS_SOURCES_PREFIX, BUS_TARGETS_PREFIX},
@@ -113,6 +114,21 @@ pub enum ManagerCommand {
         sender: mpsc::Sender<bool>,
     },
     SetManageAllDevices(bool),
+    /// Change the gamepad that games see, or go back to the one in each
+    /// config when None
+    SetEmulatedGamepad(Option<String>),
+    /// Change the lightbar color of one composite device
+    SetDeviceLightbarColor {
+        path: String,
+        color: [u8; 3],
+        sender: mpsc::Sender<Result<(), String>>,
+    },
+    /// Change the gamepad that games see for one composite device
+    SetDeviceEmulatedGamepad {
+        path: String,
+        target: String,
+        sender: mpsc::Sender<Result<(), String>>,
+    },
     SystemSleep {
         sender: mpsc::Sender<()>,
     },
@@ -191,6 +207,12 @@ pub struct Manager {
     /// Defines whether or not InputPlumber should try to automatically manage all
     /// input devices that have a [CompositeDeviceConfig] definition
     manage_all_devices: bool,
+    /// The gamepad target device that replaces the one in each config, if set
+    emulated_gamepad: Option<String>,
+    /// Gamepads chosen for single composite devices until restart, keyed by path
+    device_gamepads: HashMap<String, String>,
+    /// Lightbar color requests for single composite devices, keyed by path
+    device_colors: HashMap<String, u64>,
     /// Devices that udev has not finished initializing, keyed by
     /// (subsystem, sysname) with the recheck attempt count
     uninitialized_udev_devices: HashMap<(String, String), u32>,
@@ -312,6 +334,9 @@ impl Manager {
             composite_device_targets: HashMap::new(),
             composite_device_tasks: Default::default(),
             manage_all_devices: false,
+            emulated_gamepad: None,
+            device_gamepads: HashMap::new(),
+            device_colors: HashMap::new(),
             target_gamepad_order: vec![],
             target_gamepad_order_changing: false,
             uninitialized_udev_devices: HashMap::new(),
@@ -325,6 +350,7 @@ impl Manager {
 
         log::debug!("Starting input manager task...");
 
+        self.install_prehide_rules().await;
         self.listen_on_dbus();
         let _ = tokio::join!(
             Self::discover_all_devices(&cmd_tx_all_devices),
@@ -346,6 +372,99 @@ impl Manager {
                 .send(ManagerCommand::RecheckUninitializedUdevDevices)
                 .await;
         });
+    }
+
+    /// Installs udev rules that lock the source devices of auto-managed configs
+    /// as soon as they appear, so nothing else can open them before they are hidden.
+    async fn install_prehide_rules(&self) {
+        let configs: Vec<CompositeDeviceConfig> = self
+            .load_device_configs()
+            .await
+            .into_iter()
+            .map(|(_, config)| config)
+            .filter(|config| config.has_valid_matches(&self.dmi_data, &self.cpu_info))
+            .collect();
+        if let Err(e) = prehide::install(&configs).await {
+            log::warn!("Failed to install early hide rules: {e}");
+        }
+    }
+
+    /// The gamepad chosen at runtime for the composite device, if any
+    fn chosen_gamepad(&self, path: &str) -> Option<String> {
+        self.device_gamepads
+            .get(path)
+            .or(self.emulated_gamepad.as_ref())
+            .cloned()
+    }
+
+    /// Recreate the targets of a composite device if its chosen gamepad differs
+    /// from the previous one
+    async fn switch_gamepad(&self, path: &str, previous: Option<String>) -> Result<(), String> {
+        let Some(client) = self.composite_devices.get(path) else {
+            return Err("The device does not exist".to_string());
+        };
+        let Some(targets) = self
+            .used_configs
+            .get(path)
+            .and_then(|config| config.target_devices.clone())
+        else {
+            return Ok(());
+        };
+        let old = with_emulated_gamepad(targets.clone(), previous.as_deref());
+        let new = with_emulated_gamepad(targets, self.chosen_gamepad(path).as_deref());
+        if old == new {
+            return Ok(());
+        }
+        let ids: Vec<TargetDeviceTypeId> = new
+            .iter()
+            .filter_map(|kind| TargetDeviceTypeId::try_from(kind.as_str()).ok())
+            .collect();
+        client
+            .set_target_devices(ids)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    async fn set_device_gamepad(&mut self, path: &str, target: String) -> Result<(), String> {
+        let Some(config) = self.used_configs.get(path) else {
+            return Err("The device does not exist".to_string());
+        };
+        let targets = config.target_devices.as_deref().unwrap_or_default();
+        if !targets.iter().any(|kind| is_gamepad_target(kind)) {
+            return Err("The device does not emulate a gamepad".to_string());
+        }
+        let previous = self.chosen_gamepad(path);
+        self.device_gamepads.insert(path.to_string(), target);
+        self.switch_gamepad(path, previous).await
+    }
+
+    fn set_device_color(&mut self, path: &str, color: [u8; 3]) -> Result<(), String> {
+        let Some(config) = self.used_configs.get(path) else {
+            return Err("The device does not exist".to_string());
+        };
+        let has_lightbar = config.source_devices.iter().any(|source| {
+            source
+                .config
+                .as_ref()
+                .is_some_and(|config| config.led.is_some())
+        });
+        if !has_lightbar {
+            return Err("The device has no lightbar that InputPlumber controls".to_string());
+        }
+        self.device_colors
+            .insert(path.to_string(), ds4_lightbar::color_request(color));
+        for (_, id) in self.composite_device_sources.get(path).into_iter().flatten() {
+            self.assign_device_color(path, id);
+        }
+        Ok(())
+    }
+
+    /// Give the lightbar of a source device the color chosen for its composite
+    /// device, or forget one left over from an earlier device of the same name
+    fn assign_device_color(&self, path: &str, source_id: &str) {
+        if let Some(event) = source_id.strip_prefix("evdev://") {
+            ds4_lightbar::set_device_request(event, self.device_colors.get(path).copied());
+        }
     }
 
     /// Perform a graceful shutdown of all [CompositeDevice]s
@@ -591,6 +710,43 @@ impl Manager {
                         }
                     }
                 },
+                ManagerCommand::SetEmulatedGamepad(target) => {
+                    log::debug!("Setting the emulated gamepad to: {target:?}");
+                    let paths: Vec<String> = self.composite_devices.keys().cloned().collect();
+                    let previous: Vec<Option<String>> = paths
+                        .iter()
+                        .map(|path| self.chosen_gamepad(path))
+                        .collect();
+                    // This replaces what was chosen for single devices before
+                    self.device_gamepads.clear();
+                    self.emulated_gamepad = target;
+
+                    for (path, previous) in paths.iter().zip(previous) {
+                        if let Err(e) = self.switch_gamepad(path, previous).await {
+                            log::error!("Failed to switch the gamepad of {path}: {e}");
+                        }
+                    }
+                }
+                ManagerCommand::SetDeviceLightbarColor {
+                    path,
+                    color,
+                    sender,
+                } => {
+                    let result = self.set_device_color(&path, color);
+                    if let Err(e) = sender.send(result).await {
+                        log::error!("Failed to send the lightbar result: {e}");
+                    }
+                }
+                ManagerCommand::SetDeviceEmulatedGamepad {
+                    path,
+                    target,
+                    sender,
+                } => {
+                    let result = self.set_device_gamepad(&path, target).await;
+                    if let Err(e) = sender.send(result).await {
+                        log::error!("Failed to send the gamepad result: {e}");
+                    }
+                }
                 ManagerCommand::SetManageAllDevices(manage_all_devices) => {
                     log::debug!("Setting management of all devices to: {manage_all_devices}");
                     if self.manage_all_devices == manage_all_devices {
@@ -1053,6 +1209,9 @@ impl Manager {
         let mut target_device_paths = Vec::new();
 
         // Queue target devices based on the configuration
+        let chosen = self.chosen_gamepad(&composite_path);
+        let target_types =
+            target_types.map(|types| with_emulated_gamepad(types, chosen.as_deref()));
         let mut target_devices = Vec::new();
         if let Some(target_devices_config) = target_types {
             for kind in target_devices_config {
@@ -1086,6 +1245,7 @@ impl Manager {
                 .insert(id.clone(), composite_path.clone());
             self.source_devices
                 .insert(id.clone(), source_device.clone());
+            self.assign_device_color(&composite_path, &id);
             sources.push((source_device.clone(), id));
         }
         self.composite_device_sources
@@ -1324,6 +1484,7 @@ impl Manager {
             self.source_devices_used
                 .insert(id.clone(), composite_device.clone());
             let composite_id = composite_device.clone();
+            self.assign_device_color(&composite_id, &id);
             if !self.composite_device_sources.contains_key(&composite_id) {
                 self.composite_device_sources
                     .insert(composite_id.clone(), Vec::new());
@@ -1600,8 +1761,15 @@ impl Manager {
                         break 'check_manage;
                     }
 
-                    // Check to see if this virtual device is a bluetooth device
-                    let uniq = device.uniq();
+                    // Check to see if this virtual device is a bluetooth device.
+                    // `uniq` is read from the input devices, which may not exist
+                    // yet. The HID device has the address from the start.
+                    let uniq = match device.uniq() {
+                        uniq if uniq.is_empty() => device
+                            .get_property_from_tree("HID_UNIQ")
+                            .unwrap_or_default(),
+                        uniq => uniq,
+                    };
                     if uniq.is_empty() {
                         log::debug!("{dev_name} ({dev_sysname}) is virtual, skipping consideration for {dev_path}.");
                         notify_device_added = false;
@@ -1899,9 +2067,12 @@ impl Manager {
             log::trace!("Loading device configurations");
             let mut devices: Vec<(PathBuf, CompositeDeviceConfig)> = Vec::new();
             let paths = get_devices_paths();
-            let files = get_multidir_sorted_files(paths.as_slice(), |entry| {
+            let is_yaml = |entry: &std::fs::DirEntry| {
                 entry.path().extension().unwrap_or_default() == "yaml"
-            });
+            };
+            let files = get_multidir_sorted_files(paths.as_slice(), is_yaml);
+            let overrides = get_multidir_sorted_files(&get_override_paths(), is_yaml);
+            let files = with_overrides(files, overrides);
 
             // Look at each file in the directory and try to load them
             for file in files {

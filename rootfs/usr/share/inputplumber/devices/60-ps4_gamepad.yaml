@@ -16,6 +16,10 @@ maximum_sources: 4
 # /sys/class/dmi/id/product_name
 matches: []
 
+# Manage the controller as soon as it connects
+options:
+  auto_manage: true
+
 source_devices:
   - group: gamepad
     udev:
@@ -29,6 +33,15 @@ source_devices:
       sys_name: "event*"
       subsystem: input
     capability_map_id: swap_west_north
+    config:
+      led:
+        # Lightbar color, each value from 0 to 255
+        fixed_color:
+          r: 255
+          g: 255
+          b: 255
+        # Flash once a minute when below 20% and unplugged
+        low_battery_flash: true
 
   - group: gamepad
     udev:
@@ -41,7 +54,6 @@ source_devices:
           value: "{09cc,05c4}"
       sys_name: "event*"
       subsystem: input
-    capability_map_id: imu_generic
 
   - group: gamepad
     udev:
@@ -54,16 +66,17 @@ source_devices:
           value: "{09cc,05c4}"
       sys_name: "event*"
       subsystem: input
+    capability_map_id: imu_generic
 
-  # Block the hidraw device to prevent SDL usage of the device
+  # Block the hidraw device to prevent SDL usage of the device.
+  # Match on the HID modalias, because idVendor/idProduct only exist over USB
+  # and not over Bluetooth.
   - group: gamepad
     blocked: true
     udev:
       attributes:
-        - name: idVendor
-          value: "054c"
-        - name: idProduct
-          value: "{09cc,05c4}"
+        - name: modalias
+          value: "hid:b*v0000054Cp0000{09CC,05C4}"
       subsystem: hidraw
 
 # The target input device(s) to emulate by default

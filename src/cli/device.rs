@@ -19,11 +19,30 @@ use super::ui::menu::device_test_menu::DeviceTestMenu;
 use super::ui::TextUserInterface;
 
 #[derive(Subcommand, Debug, Clone)]
+pub enum SetCommand {
+    /// Lightbar color, each value from 0 to 255
+    Led { red: u8, green: u8, blue: u8 },
+    /// The controller that games see
+    EmulatedDevice { device: EmulatedDevice },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+pub enum EmulatedDevice {
+    Xbox360,
+    Dualsense,
+}
+
+#[derive(Subcommand, Debug, Clone)]
 pub enum DeviceCommand {
     /// Display information about the composite device
     Info,
     /// Get input capabilities
     Capabilities,
+    /// Change a setting until InputPlumber restarts
+    Set {
+        #[command(subcommand)]
+        cmd: SetCommand,
+    },
     /// Manage input profile
     Profile {
         #[command(subcommand)]
@@ -209,6 +228,27 @@ pub async fn handle_device(
                 .with(Style::modern_rounded())
                 .with(Panel::header("Composite Device"));
             println!("{table}");
+        }
+        DeviceCommand::Set { cmd } => {
+            let manager = ManagerInterfaceProxy::new(&conn).await?;
+            match cmd {
+                SetCommand::Led { red, green, blue } => {
+                    manager
+                        .set_device_lightbar_color(num, red, green, blue)
+                        .await?;
+                    println!("Set the lightbar of device {num} to {red} {green} {blue}");
+                }
+                SetCommand::EmulatedDevice { device } => {
+                    let (name, target) = match device {
+                        EmulatedDevice::Xbox360 => ("xbox360", "xb360"),
+                        EmulatedDevice::Dualsense => ("dualsense", "ds5"),
+                    };
+                    manager
+                        .set_device_emulated_gamepad(num, target.to_string())
+                        .await?;
+                    println!("Device {num} now emulates: {name}");
+                }
+            }
         }
         DeviceCommand::Capabilities => {
             let caps = device.capabilities().await.unwrap_or_default();

@@ -9,7 +9,7 @@ use zbus::Connection;
 use crate::constants::BUS_NAME;
 use crate::constants::BUS_PREFIX;
 use crate::input::manager::Manager;
-use crate::udev::unhide_all;
+use crate::udev::{prehide, unhide_all};
 
 mod bluetooth;
 mod cli;
@@ -99,7 +99,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     input_manager.shutdown().await;
 
-    // Unhide all devices on shutdown
+    // Stop locking new devices, then unhide all devices on shutdown
+    prehide::remove();
     if let Err(e) = unhide_all().await {
         log::error!("Unable to un-hide devices: {:?}", e);
     }

@@ -28,9 +28,8 @@ mapping:
           event_code: ABS_Z
           value_type: imu_z
     target_event:
-      gamepad:
-        accelerometer:
-          name: Accelerometer
+      accelerometer:
+        name: Center
 
   - name: Gyro
     source_events:
@@ -47,6 +46,5 @@ mapping:
           event_code: ABS_RZ
           value_type: imu_z
     target_event:
-      gamepad:
-        gyro:
-          name: Gyro
+      gyroscope:
+        name: Center

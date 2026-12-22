@@ -334,6 +334,56 @@
     </defaults>
   </action>
 
+  <action id="org.shadowblip.InputPlumber.SetLightbarColor">
+    <description>Change the lightbar color</description>
+    <message>Authorization required to change the lightbar color.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.shadowblip.InputPlumber.SetLowBatteryAlert">
+    <description>Change the low battery reminder</description>
+    <message>Authorization required to change the low battery reminder.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.shadowblip.InputPlumber.SetEmulatedGamepad">
+    <description>Change the emulated gamepad</description>
+    <message>Authorization required to change the emulated gamepad.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.shadowblip.InputPlumber.SetDeviceLightbarColor">
+    <description>Change the lightbar color of one device</description>
+    <message>Authorization required to change the lightbar color of a device.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.shadowblip.InputPlumber.SetDeviceEmulatedGamepad">
+    <description>Change the emulated gamepad of one device</description>
+    <message>Authorization required to change the emulated gamepad of a device.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
   <action id="org.shadowblip.InputPlumber.CreateCompositeDevice">
     <description>Create a composite device</description>
     <message>Authorization required to create a composite device.</message>

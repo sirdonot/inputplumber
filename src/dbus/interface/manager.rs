@@ -8,7 +8,10 @@ use crate::{
     config::{CompositeDeviceConfig, LoadError},
     constants::BUS_PREFIX,
     dbus::{interface::Unregisterable, polkit::check_polkit},
-    input::{manager::ManagerCommand, target::TargetDeviceTypeId},
+    input::{
+        emulated::is_gamepad_target, manager::ManagerCommand, source::evdev::ds4_lightbar,
+        target::TargetDeviceTypeId,
+    },
 };
 
 /// The [ManagerInterface] provides a DBus interface that can be exposed for managing
@@ -154,6 +157,157 @@ impl ManagerInterface {
         .await?;
         let supported = TargetDeviceTypeId::supported_types();
         Ok(supported.iter().map(|id| id.to_string()).collect())
+    }
+
+    /// Change the DualShock 4 lightbar color until InputPlumber restarts
+    async fn set_lightbar_color(
+        &self,
+        red: u8,
+        green: u8,
+        blue: u8,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        check_polkit(
+            conn,
+            Some(hdr),
+            "org.shadowblip.InputPlumber.SetLightbarColor",
+        )
+        .await?;
+        ds4_lightbar::set_color(red, green, blue);
+        Ok(())
+    }
+
+    /// Change the DualShock 4 low battery reminder until InputPlumber restarts
+    async fn set_low_battery_alert(
+        &self,
+        enabled: bool,
+        percent: u8,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        check_polkit(
+            conn,
+            Some(hdr),
+            "org.shadowblip.InputPlumber.SetLowBatteryAlert",
+        )
+        .await?;
+        if percent > 100 {
+            return Err(fdo::Error::InvalidArgs(
+                "The battery percentage must be between 0 and 100".to_string(),
+            ));
+        }
+        ds4_lightbar::set_low_battery_alert(enabled, percent);
+        Ok(())
+    }
+
+    /// Change the gamepad that games see, such as "ds5" or "xb360", until
+    /// InputPlumber restarts. An empty string goes back to the gamepad in the
+    /// config of each controller.
+    async fn set_emulated_gamepad(
+        &self,
+        target: String,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        check_polkit(
+            conn,
+            Some(hdr),
+            "org.shadowblip.InputPlumber.SetEmulatedGamepad",
+        )
+        .await?;
+        let target = if target.is_empty() {
+            None
+        } else if is_gamepad_target(&target) {
+            Some(target)
+        } else {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "Not a gamepad target device: {target}"
+            )));
+        };
+        self.tx
+            .send_timeout(
+                ManagerCommand::SetEmulatedGamepad(target),
+                Duration::from_millis(500),
+            )
+            .await
+            .map_err(|err| fdo::Error::Failed(err.to_string()))?;
+        Ok(())
+    }
+
+    /// Change the lightbar color of one composite device until InputPlumber
+    /// restarts
+    async fn set_device_lightbar_color(
+        &self,
+        id: u32,
+        red: u8,
+        green: u8,
+        blue: u8,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        check_polkit(
+            conn,
+            Some(hdr),
+            "org.shadowblip.InputPlumber.SetDeviceLightbarColor",
+        )
+        .await?;
+        let (sender, mut receiver) = mpsc::channel(1);
+        self.tx
+            .send_timeout(
+                ManagerCommand::SetDeviceLightbarColor {
+                    path: format!("{BUS_PREFIX}/CompositeDevice{id}"),
+                    color: [red, green, blue],
+                    sender,
+                },
+                Duration::from_millis(500),
+            )
+            .await
+            .map_err(|err| fdo::Error::Failed(err.to_string()))?;
+        receiver
+            .recv()
+            .await
+            .ok_or_else(|| fdo::Error::Failed("No answer".to_string()))?
+            .map_err(fdo::Error::Failed)
+    }
+
+    /// Change the gamepad that games see for one composite device, such as
+    /// "ds5" or "xb360", until InputPlumber restarts
+    async fn set_device_emulated_gamepad(
+        &self,
+        id: u32,
+        target: String,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        check_polkit(
+            conn,
+            Some(hdr),
+            "org.shadowblip.InputPlumber.SetDeviceEmulatedGamepad",
+        )
+        .await?;
+        if !is_gamepad_target(&target) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "Not a gamepad target device: {target}"
+            )));
+        }
+        let (sender, mut receiver) = mpsc::channel(1);
+        self.tx
+            .send_timeout(
+                ManagerCommand::SetDeviceEmulatedGamepad {
+                    path: format!("{BUS_PREFIX}/CompositeDevice{id}"),
+                    target,
+                    sender,
+                },
+                Duration::from_millis(500),
+            )
+            .await
+            .map_err(|err| fdo::Error::Failed(err.to_string()))?;
+        receiver
+            .recv()
+            .await
+            .ok_or_else(|| fdo::Error::Failed("No answer".to_string()))?
+            .map_err(fdo::Error::Failed)
     }
 
     /// Create a composite device using the given composite device config. The

@@ -517,8 +517,29 @@ impl EventTranslator {
             ValueType::JoystickX | ValueType::JoystickY => {
                 normalize_signed_value(raw_value, info.minimum(), info.maximum())
             }
-            ValueType::ImuX | ValueType::ImuY | ValueType::ImuZ => (raw_value as f64) * IMU_SCALE,
+            ValueType::ImuX | ValueType::ImuY | ValueType::ImuZ => {
+                // The fixed scale is for devices that report no resolution
+                normalize_imu_value(code, raw_value, info.resolution())
+                    .unwrap_or((raw_value as f64) * IMU_SCALE)
+            }
         }
+    }
+}
+
+/// Converts a raw motion sensor value into m/s² (accelerometer) or rad/s
+/// (gyroscope). Evdev motion sensors report acceleration on ABS_X/Y/Z with a
+/// resolution in units per g, and rotation on ABS_RX/RY/RZ with a resolution
+/// in units per degree per second.
+fn normalize_imu_value(code: evdev::AbsoluteAxisCode, raw: i32, resolution: i32) -> Option<f64> {
+    use evdev::AbsoluteAxisCode as Abs;
+    if resolution <= 0 {
+        return None;
+    }
+    let units = raw as f64 / resolution as f64;
+    match code {
+        Abs::ABS_X | Abs::ABS_Y | Abs::ABS_Z => Some(units * 9.80665),
+        Abs::ABS_RX | Abs::ABS_RY | Abs::ABS_RZ => Some(units.to_radians()),
+        _ => None,
     }
 }
 
@@ -529,5 +550,20 @@ trait Pressable {
 impl Pressable for InputEvent {
     fn is_pressed(&self) -> bool {
         self.value() != 0
+    }
+}
+
+#[cfg(test)]
+mod imu_tests {
+    use super::normalize_imu_value;
+    use evdev::AbsoluteAxisCode as Abs;
+
+    #[test]
+    fn scales_ds4_motion_values_by_resolution() {
+        let one_g = normalize_imu_value(Abs::ABS_Y, 8192, 8192).unwrap();
+        assert!((one_g - 9.80665).abs() < 1e-9);
+        let half_turn = normalize_imu_value(Abs::ABS_RX, 180 * 1024, 1024).unwrap();
+        assert!((half_turn - std::f64::consts::PI).abs() < 1e-9);
+        assert!(normalize_imu_value(Abs::ABS_X, 1, 0).is_none());
     }
 }

@@ -2,6 +2,7 @@ pub mod device;
 pub mod source;
 pub mod target;
 pub mod ui;
+pub mod user;
 
 use std::error::Error;
 
@@ -9,6 +10,7 @@ use clap::{Parser, Subcommand};
 use device::{handle_device, handle_devices, DeviceCommand, DevicesCommand};
 use source::{handle_sources, SourcesCommand};
 use target::{handle_targets, TargetsCommand};
+use user::{handle_user, UserCommand};
 use zbus::fdo::ObjectManagerProxy;
 use zbus::{names::BusName, Connection};
 
@@ -47,6 +49,11 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: TargetsCommand,
     },
+    /// Apply your own settings from ~/.config/inputplumber/config.yaml
+    User {
+        #[command(subcommand)]
+        cmd: UserCommand,
+    },
 }
 
 pub async fn main_cli(args: Args) -> Result<(), Box<dyn Error>> {
@@ -56,6 +63,13 @@ pub async fn main_cli(args: Args) -> Result<(), Box<dyn Error>> {
 
     // Connect to DBus
     let connection = Connection::system().await?;
+
+    // These commands check for the daemon on their own, as `watch` waits for it
+    let cmd = match cmd {
+        Commands::User { cmd } => return handle_user(connection, cmd).await,
+        other => other,
+    };
+
     if !is_running(&connection).await {
         return Err("InputPlumber daemon is not currently running".into());
     }
@@ -66,6 +80,7 @@ pub async fn main_cli(args: Args) -> Result<(), Box<dyn Error>> {
         Commands::Device { id: number, cmd } => handle_device(connection, cmd, number).await?,
         Commands::Devices { cmd } => handle_devices(connection, cmd).await?,
         Commands::Targets { cmd } => handle_targets(connection, cmd).await?,
+        Commands::User { .. } => (),
     }
 
     Ok(())
