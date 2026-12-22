@@ -36,6 +36,50 @@ to configure and use InputPlumber here:
 - [Usage](https://shadowblip.github.io/InputPlumber/usage/)
 - [DBus API](https://shadowblip.github.io/InputPlumber/dbus-interface/composite_device/)
 
+## NixOS related
+
+Adding the inputplumber flake to the system:
+
+```nix
+
+{
+  description = "Example of a flake with this fork of inputplumber";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    ...
+    inputplumber = {
+      url = "github:sirdonot/inputplumber";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+  
+  outputs = { self, nixpkgs, inputplumber, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        inputplumber.nixosModules.default # add the inputplumber module
+      ];
+    };
+  };
+}
+
+```
+
+Now, adding the inputplumber service to your system:
+
+```nix
+{ inputs, ...}:
+
+{
+  services.inputplumber = {
+    enable = true;
+    # userspace.enable = true; # uncomment this line if you wish to use the userspace settings.
+  };
+}
+```
+
 ## License
 
 InputPlumber is licensed under THE GNU GPLv3+. See [LICENSE](LICENSE) for details.
